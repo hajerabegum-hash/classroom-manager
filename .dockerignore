@@ -1,0 +1,10 @@
+.git
+**/.env*
+**/target
+**/node_modules
+**/dist
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.tsbuildinfo
+vs_buildtools.exe

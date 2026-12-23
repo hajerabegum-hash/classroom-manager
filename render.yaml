@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: classroom-manager-api
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    disk:
+      name: classroom-manager-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        value: sqlite:///var/data/classroom.db
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: AUTO_SEED
+        value: "false"
+      - key: FRONTEND_ORIGINS
+        sync: false

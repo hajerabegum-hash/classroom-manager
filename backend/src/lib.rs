@@ -60,7 +60,8 @@ impl AppState {
 
     fn cookie_attributes(&self) -> String {
         let secure = if self.secure_cookies { "; Secure" } else { "" };
-        format!("Path=/; HttpOnly; SameSite=Lax{secure}")
+        let same_site = if self.secure_cookies { "None" } else { "Lax" };
+        format!("Path=/; HttpOnly; SameSite={same_site}{secure}")
     }
 }
 
@@ -2285,6 +2286,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn secure_session_cookie_supports_cross_site_frontend() {
+        let pool = memory_pool().await;
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        seed_database(&pool).await.unwrap();
+        let app = build_router(pool, vec!["https://frontend.vercel.app".to_owned()], true).unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::ORIGIN, "https://frontend.vercel.app")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"username":"admin","password":"Admin@123"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(cookie.starts_with("__Host-classroom_session="));
+        assert!(cookie.contains("SameSite=None"));
+        assert!(cookie.contains("Secure"));
+        assert!(cookie.contains("HttpOnly"));
+    }
+
+    #[tokio::test]
     async fn password_change_replaces_hash_and_revokes_sessions() {
         let (app, pool) = test_app().await;
         let admin_cookie = token(&app, "admin", "Admin@123").await;
@@ -2389,4 +2423,3 @@ mod tests {
         assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }
-

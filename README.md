@@ -71,6 +71,27 @@ SQLite data is written to `backend/classroom.db` by default. Override with `DATA
 
 To opt into seeding a clean **development** database when the server starts, set `AUTO_SEED=true` in `backend/.env`. It seeds only when there are no users; it does not overwrite a populated database. The default is `false`, and startup refuses this option in production.
 
+## Deploying with Vercel and Render
+
+This setup deploys the React frontend to Vercel and the Rust API to Render. The backend remains SQLite-based; the Render blueprint provisions a persistent disk so classroom data survives service restarts and deploys. The disk requires Render's paid Starter plan.
+
+1. In Render, create a Blueprint from this repository and apply `render.yaml`. Set `FRONTEND_ORIGINS` to the exact HTTPS Vercel origin (for example, `https://your-project.vercel.app`, with no trailing slash). Include any custom frontend domains as comma-separated exact origins. The API listens on Render's assigned `PORT`.
+2. Deploy the frontend on Vercel with `frontend` as the project root directory. `frontend/vercel.json` sends client-side routes to the Vite entry page.
+3. In the Vercel project settings, set `VITE_API_URL` to the Render service URL followed by `/api` (for example, `https://your-api.onrender.com/api`) and redeploy. This URL is public configuration, not a secret.
+4. In production the API sets `SameSite=None; Secure` session cookies so credentialed requests from the separate Vercel and Render domains can authenticate. Keep `FRONTEND_ORIGINS` restricted to trusted origins; do not use `*`.
+5. Create the first administrator once from the Render service shell. Enter the password without echoing or placing it in shell history:
+
+   ```sh
+   read -rsp "Admin password: " BOOTSTRAP_ADMIN_PASSWORD; echo
+   export BOOTSTRAP_ADMIN_USERNAME=workspace-admin BOOTSTRAP_ADMIN_PASSWORD
+   /usr/local/bin/classroom-manager bootstrap-admin
+   unset BOOTSTRAP_ADMIN_USERNAME BOOTSTRAP_ADMIN_PASSWORD
+   ```
+
+   Do not enable `AUTO_SEED` or use the sample accounts in production.
+
+The Render SQLite disk is attached at `/var/data`, and `DATABASE_URL` points to the database file there. Back up the disk regularly; deleting/replacing the disk deletes the database.
+
 ## Sample accounts
 
 | Role | Username | Password |

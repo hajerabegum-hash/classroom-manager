@@ -65,7 +65,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("COOKIE_SECURE must be true in production".into());
     }
     let app = build_router(pool, origins, secure_cookies)?;
-    let address = std::env::var("SERVER_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".to_owned());
+    let address = match std::env::var("SERVER_ADDR") {
+        Ok(address) => address,
+        Err(std::env::VarError::NotPresent) => match std::env::var("PORT") {
+            Ok(port) => format!("0.0.0.0:{port}"),
+            Err(std::env::VarError::NotPresent) => "127.0.0.1:3000".to_owned(),
+            Err(error) => return Err(error.into()),
+        },
+        Err(error) => return Err(error.into()),
+    };
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("API listening on http://{address}");
     axum::serve(
