@@ -48,7 +48,7 @@ Commands below assume the repository root.
    cargo run --locked -- seed
    ```
 
-   `connect_database` creates the SQLite file if needed and applies all SQLx migrations before the command runs. The development seed inserts sample rows transactionally and is repeatable; it also repairs the documented sample credentials and assignments if an older database already has those sample usernames. Reseeding resets those sample accounts to the credentials below and revokes their active sessions. Seeding is intentionally refused in production.
+   `connect_database` creates the SQLite file and any missing parent directories, then applies pending SQLx migrations without resetting the database. The seed command inserts sample rows only when every application table is empty; it is a no-op on any database that already contains application data.
 3. Start the API in one terminal:
 
    ```powershell
@@ -70,11 +70,13 @@ Commands below assume the repository root.
 
 SQLite data is written to `backend/classroom.db` by default. Override with `DATABASE_URL`, for example `sqlite://classroom.db`.
 
-To opt into seeding a clean **development** database when the server starts, set `AUTO_SEED=true` in `backend/.env`. It seeds only when there are no users; it does not overwrite a populated database. The default is `false`, and startup refuses this option in production.
+To opt into seeding an empty database when the server starts, set `AUTO_SEED=true`. It is `false` by default, including in production. If explicitly enabled in production, it seeds only when every application table is empty and never changes existing users, sessions, rooms, assignments, or tasks. Keep it `false` for deployed environments unless demo data is specifically wanted.
 
 ## Deploying with Vercel and Render
 
 This setup deploys the React frontend to Vercel and the Rust API to Render. The backend remains SQLite-based; `render.yaml` provisions a persistent disk so classroom data survives service restarts and deploys. The disk requires Render's paid Starter plan.
+
+`render.yaml` uses Render's Docker runtime, so no dashboard build/start commands are needed. The Docker build runs `cargo build --release --locked` from `/app/backend`; the container starts with `/usr/local/bin/classroom-manager`. For a manually configured native Rust service instead, use Build Command `cd backend && cargo build --release --locked` and Start Command `cd backend && ./target/release/classroom-manager`.
 
 ### Environment variables
 
@@ -88,7 +90,7 @@ This setup deploys the React frontend to Vercel and the Rust API to Render. The 
 | Render | `FRONTEND_ORIGINS` | Exact Vercel HTTPS origin, e.g. `https://<your-project>.vercel.app`; comma-separate any additional trusted origins |
 | Render | `PORT` | Set by Render; do not add it yourself |
 
-`SERVER_ADDR` is only needed for local development; leave it unset on Render so the backend binds to Render's `PORT` (or its default port, `10000`). `VITE_API_URL` is public frontend configuration, not a secret. Do not put database or administrator credentials in Vercel variables.
+`SERVER_ADDR` is only used for local development; leave it unset on Render. In production the backend requires Render's `PORT` and binds to `0.0.0.0:<PORT>`. `VITE_API_URL` is public frontend configuration, not a secret. Do not put database or administrator credentials in Vercel variables.
 
 ### Deployment steps
 
@@ -118,7 +120,7 @@ The backend's `backend/.env.example` contains local development settings (`DATAB
 | Regular user | `user1` | `User@123` |
 | Regular user | `user2` | `User@123` |
 
-These are fictional development credentials. Do not use them in a deployed environment. Production accounts do not use the development seed: create the first administrator using the bootstrap command below, then create regular accounts from the admin-only Users page/API.
+These are fictional development credentials. Do not use them in a deployed environment. Keep `AUTO_SEED=false` for production and create the first administrator using the bootstrap command below, then create regular accounts from the admin-only Users page/API.
 
 ### First production administrator
 
@@ -145,7 +147,7 @@ cargo fmt --all -- --check
 cargo test --locked
 ```
 
-The backend tests cover successful login and admin room/table/seat/task assignment, denial of regular-user admin actions and unrelated-seat task updates, seed credential/assignment repair, auto-seeding only an empty database, and persisted task/subtask independence and progress counts. Tests create isolated in-memory SQLite databases.
+The backend tests cover successful login and admin room/table/seat/task assignment, denial of regular-user admin actions and unrelated-seat task updates, preservation of existing data during seeding, automatic seeding only on a completely empty database, persistent SQLite directory creation and migrations, and task/subtask independence and progress counts. Tests create isolated SQLite databases.
 
 ```powershell
 cd frontend
@@ -197,7 +199,7 @@ Task assignment payloads require `assignment_type: "group"` with `table_id` and 
 
 - [x] Rust/Axum/SQLx SQLite backend, SQL migrations, and React/TypeScript/Vite frontend.
 - [x] Development seed creates an admin, regular users, Room A, two tables with two seats each, a group task, an individual task, and subtasks. Exact fictional login credentials are listed above.
-- [x] Reseeding restores the sample accounts' documented credentials/roles and sample seat assignments; `AUTO_SEED=true` seeds only a database with no users and is refused in production.
+- [x] Seed operations are transactional and idempotent, and skip databases containing any application data; `AUTO_SEED` defaults to false and can only seed a completely empty database when explicitly enabled.
 - [x] Admin-only room/table/seat/task/subtask management and regular-user own-seat/table task updates are checked in Rust; unauthorized actions return `403`.
 - [x] Kanban and floor plan read the same persisted SQLite task state.
 - [x] Task status is independent of subtask completion. Subtask completion persists and updates progress counts; completing all subtasks does not change the parent status.

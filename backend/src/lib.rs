@@ -160,9 +160,15 @@ async fn verify_password_async(password: String, encoded_hash: String) -> ApiRes
 pub async fn connect_database(
     database_url: &str,
 ) -> Result<SqlitePool, Box<dyn std::error::Error>> {
-    let options = sqlx::sqlite::SqliteConnectOptions::from_str(database_url)?
-        .create_if_missing(true)
-        .foreign_keys(true);
+    let options = sqlx::sqlite::SqliteConnectOptions::from_str(database_url)?;
+    if let Some(parent) = options
+        .get_filename()
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let options = options.create_if_missing(true).foreign_keys(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
         .connect_with(options)
@@ -1490,19 +1496,48 @@ fn map_constraint(error: sqlx::Error) -> AppError {
 }
 
 pub async fn seed_database(pool: &SqlitePool) -> Result<(), Box<dyn std::error::Error>> {
-    let mut tx = pool.begin().await?;
-    let admin_id = ensure_user(&mut tx, "admin", "Admin@123", "admin").await?;
-    let user1_id = ensure_user(&mut tx, "user1", "User@123", "user").await?;
-    let user2_id = ensure_user(&mut tx, "user2", "User@123", "user").await?;
-    let room_id = ensure_room(&mut tx, "Room A", "Seeded classroom").await?;
-    let table_a = ensure_table(&mut tx, &room_id, "Table A").await?;
-    let table_b = ensure_table(&mut tx, &room_id, "Table B").await?;
-    let seat_a1 = ensure_seat(&mut tx, &table_a, "Seat A1", Some(&user1_id)).await?;
-    let _seat_a2 = ensure_seat(&mut tx, &table_a, "Seat A2", None).await?;
-    let seat_b1 = ensure_seat(&mut tx, &table_b, "Seat B1", Some(&user2_id)).await?;
-    let _seat_b2 = ensure_seat(&mut tx, &table_b, "Seat B2", None).await?;
+    seed_database_if_empty(pool).await?;
+    Ok(())
+}
+
+pub async fn seed_database_if_empty(pool: &SqlitePool) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let has_application_data: i64 = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users)
+            OR EXISTS(SELECT 1 FROM auth_sessions)
+            OR EXISTS(SELECT 1 FROM rooms)
+            OR EXISTS(SELECT 1 FROM tables)
+            OR EXISTS(SELECT 1 FROM seats)
+            OR EXISTS(SELECT 1 FROM tasks)
+            OR EXISTS(SELECT 1 FROM subtasks)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_application_data != 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+
+    populate_seed_database(&mut tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn populate_seed_database(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let admin_id = ensure_user(tx, "admin", "Admin@123", "admin").await?;
+    let user1_id = ensure_user(tx, "user1", "User@123", "user").await?;
+    let user2_id = ensure_user(tx, "user2", "User@123", "user").await?;
+    let room_id = ensure_room(tx, "Room A", "Seeded classroom").await?;
+    let table_a = ensure_table(tx, &room_id, "Table A").await?;
+    let table_b = ensure_table(tx, &room_id, "Table B").await?;
+    let seat_a1 = ensure_seat(tx, &table_a, "Seat A1", Some(&user1_id)).await?;
+    let _seat_a2 = ensure_seat(tx, &table_a, "Seat A2", None).await?;
+    let seat_b1 = ensure_seat(tx, &table_b, "Seat B1", Some(&user2_id)).await?;
+    let _seat_b2 = ensure_seat(tx, &table_b, "Seat B2", None).await?;
     let group_id = ensure_task(
-        &mut tx,
+        tx,
         &room_id,
         "Complete Group Project",
         "Group project for Table A",
@@ -1512,7 +1547,7 @@ pub async fn seed_database(pool: &SqlitePool) -> Result<(), Box<dyn std::error::
     )
     .await?;
     let individual_id = ensure_task(
-        &mut tx,
+        tx,
         &room_id,
         "Complete Individual Assignment",
         "Individual work for Seat A1",
@@ -1521,24 +1556,12 @@ pub async fn seed_database(pool: &SqlitePool) -> Result<(), Box<dyn std::error::
         Some(&seat_a1),
     )
     .await?;
-    ensure_subtask(&mut tx, &group_id, "Plan the project").await?;
-    ensure_subtask(&mut tx, &group_id, "Present the results").await?;
-    ensure_subtask(&mut tx, &individual_id, "Research the topic").await?;
-    ensure_subtask(&mut tx, &individual_id, "Write the assignment").await?;
+    ensure_subtask(tx, &group_id, "Plan the project").await?;
+    ensure_subtask(tx, &group_id, "Present the results").await?;
+    ensure_subtask(tx, &individual_id, "Research the topic").await?;
+    ensure_subtask(tx, &individual_id, "Write the assignment").await?;
     let _ = (admin_id, seat_b1);
-    tx.commit().await?;
     Ok(())
-}
-
-pub async fn seed_database_if_empty(pool: &SqlitePool) -> Result<bool, Box<dyn std::error::Error>> {
-    let has_users: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users)")
-        .fetch_one(pool)
-        .await?;
-    if has_users != 0 {
-        return Ok(false);
-    }
-    seed_database(pool).await?;
-    Ok(true)
 }
 
 pub async fn bootstrap_admin(
@@ -1578,18 +1601,6 @@ async fn ensure_user(
         .fetch_optional(&mut **tx)
         .await?
     {
-        let hash =
-            hash_password(password).map_err(|error| std::io::Error::other(error.to_string()))?;
-        sqlx::query("DELETE FROM auth_sessions WHERE user_id = ?")
-            .bind(&id)
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query("UPDATE users SET password_hash = ?, role = ? WHERE id = ?")
-            .bind(hash)
-            .bind(role)
-            .bind(&id)
-            .execute(&mut **tx)
-            .await?;
         return Ok(id);
     }
     let id = Uuid::new_v4().to_string();
@@ -1656,16 +1667,6 @@ async fn ensure_seat(
     name: &str,
     user_id: Option<&str>,
 ) -> Result<String, sqlx::Error> {
-    if let Some(user_id) = user_id {
-        sqlx::query(
-            "UPDATE seats SET user_id = NULL WHERE user_id = ? OR (table_id = ? AND name = ?)",
-        )
-        .bind(user_id)
-        .bind(table_id)
-        .bind(name)
-        .execute(&mut **tx)
-        .await?;
-    }
     if let Some(id) =
         sqlx::query_scalar::<_, String>("SELECT id FROM seats WHERE table_id = ? AND name = ?")
             .bind(table_id)
@@ -1673,13 +1674,6 @@ async fn ensure_seat(
             .fetch_optional(&mut **tx)
             .await?
     {
-        if let Some(uid) = user_id {
-            sqlx::query("UPDATE seats SET user_id = ? WHERE id = ?")
-                .bind(uid)
-                .bind(&id)
-                .execute(&mut **tx)
-                .await?;
-        }
         return Ok(id);
     }
     let id = Uuid::new_v4().to_string();
@@ -1885,6 +1879,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn database_connection_creates_parent_directory_and_runs_migrations() {
+        let directory = std::env::temp_dir().join(format!("classroom-manager-{}", Uuid::new_v4()));
+        let database_path = directory.join("nested").join("classroom.db");
+        let database_url = format!("sqlite://{}", database_path.display());
+
+        let pool = connect_database(&database_url).await.unwrap();
+        assert!(database_path.is_file());
+        let migrations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(migrations, 2);
+
+        pool.close().await;
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn seed_command_is_repeatable() {
         let pool = memory_pool().await;
         sqlx::migrate!("./migrations").run(&pool).await.unwrap();
@@ -1903,17 +1915,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reseeding_repairs_seeded_login_credentials_and_seat_assignment() {
+    async fn reseeding_preserves_existing_users_sessions_and_classroom_data() {
         let pool = memory_pool().await;
         sqlx::migrate!("./migrations").run(&pool).await.unwrap();
         seed_database(&pool).await.unwrap();
 
-        let wrong_hash = hash_password("DifferentPassword123").unwrap();
+        let custom_hash = hash_password("DifferentPassword123").unwrap();
+        let admin_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE users SET password_hash = ? WHERE username = 'admin'")
-            .bind(wrong_hash)
+            .bind(&custom_hash)
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind("preserve-session")
+        .bind(&admin_id)
+        .bind("preserve-token-hash")
+        .bind(4_102_444_800_i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+
         let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'user1'")
             .fetch_one(&pool)
             .await
@@ -1928,28 +1955,70 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query("UPDATE tasks SET status = 'done' WHERE title = 'Complete Group Project'")
+            .execute(&pool)
+            .await
+            .unwrap();
 
         seed_database(&pool).await.unwrap();
-        let app = build_router(
-            pool.clone(),
-            vec!["http://localhost:5173".to_owned()],
-            false,
-        )
-        .unwrap();
-        let admin = token(&app, "admin", "Admin@123").await;
-        let assigned_user = token(&app, "user1", "User@123").await;
-        assert!(admin.starts_with("classroom_session="));
-        assert!(assigned_user.starts_with("classroom_session="));
-        let seat_owner: String =
-            sqlx::query_scalar("SELECT user_id FROM seats WHERE name = 'Seat A1'")
+        assert!(!seed_database_if_empty(&pool).await.unwrap());
+
+        let stored_hash: String =
+            sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
+                .bind(&admin_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
+        let stored_session_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM auth_sessions WHERE id = 'preserve-session'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let seat_owner: String =
+            sqlx::query_scalar("SELECT user_id FROM seats WHERE name = 'Seat B2'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_hash, custom_hash);
+        assert_eq!(stored_session_count, 1);
         assert_eq!(seat_owner, user_id);
+
+        let completed_status: String =
+            sqlx::query_scalar("SELECT status FROM tasks WHERE title = 'Complete Group Project'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(completed_status, "done");
     }
 
     #[tokio::test]
-    async fn auto_seed_runs_only_when_no_users_exist() {
+    async fn auto_seed_skips_databases_with_non_user_data() {
+        let pool = memory_pool().await;
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO rooms (id, name, description) VALUES ('custom-room', 'Custom', 'Keep me')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(!seed_database_if_empty(&pool).await.unwrap());
+
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let description: String =
+            sqlx::query_scalar("SELECT description FROM rooms WHERE id = 'custom-room'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(users, 0);
+        assert_eq!(description, "Keep me");
+    }
+
+    #[tokio::test]
+    async fn auto_seed_runs_only_once_for_an_empty_database() {
         let pool = memory_pool().await;
         sqlx::migrate!("./migrations").run(&pool).await.unwrap();
         assert!(seed_database_if_empty(&pool).await.unwrap());
