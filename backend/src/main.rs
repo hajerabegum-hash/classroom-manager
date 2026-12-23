@@ -65,11 +65,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("COOKIE_SECURE must be true in production".into());
     }
     let app = build_router(pool, origins, secure_cookies)?;
+    let default_address = if production {
+        "0.0.0.0:10000"
+    } else {
+        "127.0.0.1:3000"
+    };
     let address = match std::env::var("SERVER_ADDR") {
         Ok(address) => address,
         Err(std::env::VarError::NotPresent) => match std::env::var("PORT") {
             Ok(port) => format!("0.0.0.0:{port}"),
-            Err(std::env::VarError::NotPresent) => "127.0.0.1:3000".to_owned(),
+            Err(std::env::VarError::NotPresent) => default_address.to_owned(),
             Err(error) => return Err(error.into()),
         },
         Err(error) => return Err(error.into()),
