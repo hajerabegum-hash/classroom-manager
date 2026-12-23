@@ -61,6 +61,7 @@ Commands below assume the repository root.
 
    ```powershell
    cd frontend
+   Copy-Item '.env.example' '.env'
    npm ci
    npm run dev
    ```
@@ -73,13 +74,30 @@ To opt into seeding a clean **development** database when the server starts, set
 
 ## Deploying with Vercel and Render
 
-This setup deploys the React frontend to Vercel and the Rust API to Render. The backend remains SQLite-based; the Render blueprint provisions a persistent disk so classroom data survives service restarts and deploys. The disk requires Render's paid Starter plan.
+This setup deploys the React frontend to Vercel and the Rust API to Render. The backend remains SQLite-based; `render.yaml` provisions a persistent disk so classroom data survives service restarts and deploys. The disk requires Render's paid Starter plan.
 
-1. In Render, create a Blueprint from this repository and apply `render.yaml`. Set `FRONTEND_ORIGINS` to the exact HTTPS Vercel origin (for example, `https://your-project.vercel.app`, with no trailing slash). Include any custom frontend domains as comma-separated exact origins. The API listens on Render's assigned `PORT`.
-2. Deploy the frontend on Vercel with `frontend` as the project root directory. `frontend/vercel.json` sends client-side routes to the Vite entry page.
-3. In the Vercel project settings, set `VITE_API_URL` to the Render service URL followed by `/api` (for example, `https://your-api.onrender.com/api`) and redeploy. This URL is public configuration, not a secret.
-4. In production the API sets `SameSite=None; Secure` session cookies so credentialed requests from the separate Vercel and Render domains can authenticate. Keep `FRONTEND_ORIGINS` restricted to trusted origins; do not use `*`.
-5. Create the first administrator once from the Render service shell. Enter the password without echoing or placing it in shell history:
+### Environment variables
+
+| Platform | Variable | Value |
+|---|---|---|
+| Vercel | `VITE_API_URL` | `https://<your-render-service>.onrender.com/api` |
+| Render | `APP_ENV` | `production` (set by `render.yaml`) |
+| Render | `DATABASE_URL` | `sqlite:///var/data/classroom.db` (set by `render.yaml`) |
+| Render | `COOKIE_SECURE` | `true` (set by `render.yaml`) |
+| Render | `AUTO_SEED` | `false` (set by `render.yaml`) |
+| Render | `FRONTEND_ORIGINS` | Exact Vercel HTTPS origin, e.g. `https://<your-project>.vercel.app`; comma-separate any additional trusted origins |
+| Render | `PORT` | Set by Render; do not add it yourself |
+
+`SERVER_ADDR` is only needed for local development; leave it unset on Render so the backend binds to Render's `PORT` (or its default port, `10000`). `VITE_API_URL` is public frontend configuration, not a secret. Do not put database or administrator credentials in Vercel variables.
+
+### Deployment steps
+
+1. Import the repository in Vercel and set the project root directory to `frontend`. Use the Vite defaults (`npm run build`, output directory `dist`) and deploy once to get the production Vercel domain. The SPA fallback is configured in `frontend/vercel.json`.
+2. In Render, create a Blueprint from this repository and apply `render.yaml`. When prompted, set `FRONTEND_ORIGINS` to the exact HTTPS Vercel origin (no trailing slash). Add any custom frontend domains as comma-separated exact origins. Do not use `*`.
+3. Wait for the Render service to become healthy, then verify `https://<your-render-service>.onrender.com/api/health` returns successfully. The container listens on Render's assigned `PORT` and stores SQLite data on the attached `/var/data` disk.
+4. In Vercel project settings, add `VITE_API_URL` with the Render service URL followed by `/api`, then redeploy the frontend. If testing Vercel preview deployments, add each preview origin you use to Render's `FRONTEND_ORIGINS`.
+5. In production the API sets `SameSite=None; Secure` session cookies so credentialed requests from the separate Vercel and Render domains can authenticate. Some browsers or privacy settings block third-party cookies; if that affects users, use frontend/API custom domains under the same site (for example, `app.example.com` and `api.example.com`) or proxy API traffic through the frontend domain.
+6. Create the first administrator once from the Render service shell. Enter the password without echoing or placing it in shell history:
 
    ```sh
    read -rsp "Admin password: " BOOTSTRAP_ADMIN_PASSWORD; echo
@@ -90,7 +108,7 @@ This setup deploys the React frontend to Vercel and the Rust API to Render. The 
 
    Do not enable `AUTO_SEED` or use the sample accounts in production.
 
-The Render SQLite disk is attached at `/var/data`, and `DATABASE_URL` points to the database file there. Back up the disk regularly; deleting/replacing the disk deletes the database.
+The backend's `backend/.env.example` contains local development settings (`DATABASE_URL`, `SERVER_ADDR`, `APP_ENV`, `FRONTEND_ORIGINS`, `COOKIE_SECURE`, and `AUTO_SEED`); do not copy it into Render. The frontend's `frontend/.env.example` documents the local `VITE_API_URL`. Production values belong in the respective hosting dashboards/Blueprint. Back up the Render disk regularly; deleting/replacing the disk deletes the database.
 
 ## Sample accounts
 
@@ -203,4 +221,4 @@ Task assignment payloads require `assignment_type: "group"` with `table_id` and 
 
 ## Security considerations
 
-Keep `.env` out of source control, store deployment configuration in a secret manager, serve both app and API over HTTPS, keep the frontend/API on the same site so `SameSite=Lax` works, and set only trusted HTTPS origins in `FRONTEND_ORIGINS`. Secure cookies are mandatory when `APP_ENV=production`; the `__Host-` cookie prefix additionally requires `Secure`, `Path=/`, and no `Domain`. Never run the development seed in production. Back up and protect the SQLite database because it contains user identifiers, password hashes, and session hashes. The API itself does not terminate TLS; use a correctly configured reverse proxy. Before public deployment, also configure edge-level rate limiting for multiple instances, monitoring, backups/restore tests, and an audited account recovery process.
+Keep `.env` out of source control, store deployment configuration in a secret manager, serve both app and API over HTTPS, and set only trusted HTTPS origins in `FRONTEND_ORIGINS`. For the separate Vercel and Render domains, production cookies use `SameSite=None; Secure`; `FRONTEND_ORIGINS` and credentialed CORS still restrict browser access. The `__Host-` cookie prefix requires `Secure`, `Path=/`, and no `Domain`. Never run the development seed in production. Back up and protect the SQLite database because it contains user identifiers, password hashes, and session hashes. The API itself does not terminate TLS; use a correctly configured reverse proxy. Before public deployment, also configure edge-level rate limiting for multiple instances, monitoring, backups/restore tests, and an audited account recovery process.
