@@ -427,8 +427,8 @@ async fn login(
     let row = sqlx::query_as::<_, (String, String, String, String)>(
         "SELECT id, username, role, password_hash FROM users WHERE username = ?",
     )
-        // .bind(payload.username.trim())
-// 
+    // .bind(payload.username.trim())
+    //
     .bind(payload.username.trim().to_ascii_lowercase())
     .fetch_optional(&state.pool)
     .await?;
@@ -2388,15 +2388,4 @@ mod tests {
             .unwrap();
         assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
     }
-}
-use mongodb::{options::ClientOptions, Client, Database};
-
-pub async fn connect_mongo(uri: &str) -> Result<Database, mongodb::error::Error> {
-    let mut client_options = ClientOptions::parse(uri).await?;
-    client_options.app_name = Some("classroom-manager".to_string());
-    let client = Client::with_options(client_options)?;
-    let db = client.database("classroom_manager");
-    // Verify connection with a ping
-    db.run_command(mongodb::bson::doc! { "ping": 1 }).await?;
-    Ok(db)
 }
